@@ -19,7 +19,8 @@ How a document becomes a decision (identical for every task and every backend; n
 
 Backends (``backend=``):
   * ``systemone``: ``POST {base_url}/v1/systemone`` with ``{"model", "state", "questions"}`` (the Decision Index ``http``
-    wire format); reads ``answers[key]["probabilities"]``. Bearer token from ``DECISION_API_KEY`` if set.
+    wire format); reads ``answers[key]["probabilities"]``. Bearer token from ``DECISION_API_KEY`` if set. Several identical
+    servers can be given as ``base_url=URL1|URL2``; requests are spread over them.
   * ``engine``: a Decision Index engine class run in-process, ``engine=module:Class`` plus its options
     (``engine(state, questions) -> (response, raw)``), e.g. the engines the Decision Index kit documents.
   * ``pointer``: a decoder with a pointer head (KRong-Decide release layout: a Hugging Face causal-LM checkpoint plus
@@ -65,7 +66,10 @@ class _SystemOne:
     is counted in `refused`; other HTTP errors raise."""
 
     def __init__(self, base_url, model="", timeout=600, extra=None, concurrency=4, **_):
-        self.url = base_url.rstrip("/") + "/v1/systemone"
+        import itertools, threading
+        # several identical servers may be given as "url1|url2|..."; requests are spread over them round-robin
+        self.urls = [u.rstrip("/") + "/v1/systemone" for u in str(base_url).split("|") if u]
+        self._rr, self._lock = itertools.cycle(range(len(self.urls))), threading.Lock()
         self.model, self.timeout, self.conc = model, float(timeout), int(concurrency)
         self.extra = json.loads(extra) if isinstance(extra, str) and extra else (extra or {})
         self.key = os.environ.get("DECISION_API_KEY", "")
@@ -76,7 +80,9 @@ class _SystemOne:
         state, instr, opts = item
         q = {"type": "choice", "instructions": instr, "criteria": {str(i + 1): o for i, o in enumerate(opts)}}
         body = {"model": self.model, "state": state, "questions": {"answer": q}, **self.extra}
-        req = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json",
+        with self._lock:
+            url = self.urls[next(self._rr)]
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json",
                                      **({"Authorization": "Bearer " + self.key} if self.key else {})})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
