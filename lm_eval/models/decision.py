@@ -99,16 +99,28 @@ class _SystemOne:
 
 
 class _Engine:
+    """A Decision Index engine raising `Unsupported` (any exception class of that name) for a declared limit is treated like a
+    server refusal: equal probabilities (first option on the tie) and counted in `refused`."""
+
     def __init__(self, engine, **options):
         import importlib
         mod, _, cls = engine.partition(":")
         self.engine = getattr(importlib.import_module(mod), cls)(**options)
+        self.refused = 0
 
     def decide(self, items):
         out = []
         for state, instr, opts in items:
             q = {"type": "choice", "instructions": instr, "criteria": {str(i + 1): o for i, o in enumerate(opts)}}
-            resp, _ = self.engine(state, {"answer": q})
+            try:
+                resp, _ = self.engine(state, {"answer": q})
+            except Exception as e:
+                if type(e).__name__ != "Unsupported":
+                    raise
+                self.refused += 1
+                eval_logger.warning(f"request refused by the engine: {str(e)[:200]}")
+                out.append([1.0 / len(opts)] * len(opts))
+                continue
             p = resp["answers"]["answer"]["probabilities"]
             out.append([float(p[str(i + 1)]) for i in range(len(opts))])
         return out
