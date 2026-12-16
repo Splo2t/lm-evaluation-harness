@@ -7,12 +7,15 @@ lm-eval's ``acc`` is the decision's argmax and ``brier_score`` / ``ece`` measure
 option's length and is not meaningful for decision models (report ``acc``).
 
 How a document becomes a decision (identical for every task and every backend; nothing is tuned per benchmark):
-  * shared context (most tasks): state = the rendered prompt, options = the continuations (leading whitespace stripped)
-  * per-option contexts with a shared continuation (Winogrande-style partial scoring): options = the completed sentences,
-    state = a fixed line asking for the most sensible sentence
+  * shared context (most tasks): state = the rendered prompt, options = the continuations (leading whitespace stripped),
+    instructions = "Which option is the correct answer?"
+  * per-option contexts with a shared continuation (Winogrande-style partial scoring): state = the sentence with the option
+    position replaced by "_", options = the texts that differ between the contexts, instructions = "Which option correctly
+    fills the blank?" (when the contexts do not differ only at their end, the options are the completed sentences instead)
+  * the two instructions are the fixed ones of the Decision Index 0.3 public suite (MMLU-Pro / BBH and WinoGrande rows),
+    used verbatim; for Korean text (the state contains Hangul) their Korean translations are used
+    ("어느 선택지가 정답인가요?", "어느 선택지가 빈칸을 올바르게 채우나요?"). ``instruction=<text>`` replaces both.
   * options are keyed "1".."n" in the task's order; duplicate option texts are merged (they get the same probability)
-  * instructions: a fixed generic question, in Korean when the state contains Hangul and in English otherwise
-    (``instruction=auto``), or one fixed string for everything (``instruction=<text>``)
 
 Backends (``backend=``):
   * ``systemone``: ``POST {base_url}/v1/systemone`` with ``{"model", "state", "questions"}`` (the Decision Index ``http``
@@ -45,10 +48,9 @@ from lm_eval.api.registry import register_model
 
 eval_logger = logging.getLogger(__name__)
 
-INSTR = {
-    "en": "Which option is the most appropriate answer to, or continuation of, the text above?",
-    "ko": "위 글에 대한 답이나 이어질 내용으로 가장 알맞은 선택지는 무엇인가요?",
-}
+# Decision Index 0.3 public suite instructions (verbatim) and their Korean translations
+INSTR = {"en": "Which option is the correct answer?", "ko": "어느 선택지가 정답인가요?"}
+INSTR_BLANK = {"en": "Which option correctly fills the blank?", "ko": "어느 선택지가 빈칸을 올바르게 채우나요?"}
 INSTR_SENT = {"en": "Which of the following sentences makes the most sense?", "ko": "다음 중 가장 자연스러운 문장은 무엇인가요?"}
 STATE_SENT = {"en": "Choose the most sensible completed sentence.", "ko": "가장 자연스럽게 완성된 문장을 고르세요."}
 HANGUL = re.compile(r"[가-힣]")
@@ -202,9 +204,17 @@ class DecisionLM(LM):
                 state, instr = ctxs[0], self._instr(INSTR, ctxs[0] + "".join(conts))
             else:
                 self.stats["per_option_context"] += 1
-                opts = [(a + b).strip() for a, b in zip(ctxs, conts)]
-                lang = self._lang("".join(opts))
-                state, instr = STATE_SENT[lang], (INSTR_SENT[lang] if self.instruction == "auto" else self.instruction)
+                pre = os.path.commonprefix(ctxs)
+                if len(set(conts)) == 1 and all(len(c) > len(pre) for c in ctxs):
+                    if pre and not pre[-1].isspace() and " " in pre:   # keep options whole words
+                        pre = pre[: pre.rfind(" ") + 1]
+                    opts = [c[len(pre):].strip() for c in ctxs]
+                    state = pre + "_" + conts[0]
+                    instr = self._instr(INSTR_BLANK, state)
+                else:   # contexts that differ elsewhere: options are the completed sentences
+                    opts = [(a + b).strip() for a, b in zip(ctxs, conts)]
+                    lang = self._lang("".join(opts))
+                    state, instr = STATE_SENT[lang], (INSTR_SENT[lang] if self.instruction == "auto" else self.instruction)
             uniq = list(OrderedDict.fromkeys(opts))
             if len(uniq) < len(opts):
                 self.stats["merged_duplicate_options"] += 1

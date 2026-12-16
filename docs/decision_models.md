@@ -23,11 +23,17 @@ lm-eval sends one loglikelihood request per answer option. The decision model cl
 
 The same rule applies to every task and every backend; nothing is tuned per benchmark:
 
-- **Shared context** (most tasks): state = the rendered prompt; options = the continuations, keyed `1`..`n` in task order.
-- **Per-option contexts** (Winogrande-style): options = the completed sentences; state = a fixed line asking for the most
-  sensible sentence.
-- **Instructions**: one generic question, in Korean when the state contains Hangul and in English otherwise
-  (`instruction=auto`), or a single fixed string you pass (`instruction=...`).
+- **Shared context** (most tasks): state = the rendered prompt; options = the continuations, keyed `1`..`n` in task order;
+  instructions = `Which option is the correct answer?`
+- **Per-option contexts** (Winogrande-style partial scoring): state = the sentence with the option position replaced by `_`;
+  options = the texts that differ between the contexts; instructions = `Which option correctly fills the blank?`
+- **Where the instructions come from**: both are the fixed instructions of the Decision Index 0.3 public suite
+  (its MMLU-Pro and BBH rows, and its WinoGrande rows), used verbatim, so every decision model gets the prompt the public
+  decision-model board already uses. For Korean text (the state contains Hangul) their Korean translations are used:
+  `어느 선택지가 정답인가요?` and `어느 선택지가 빈칸을 올바르게 채우나요?`. `instruction=...` replaces both with one fixed string.
+- **Order and items**: options keep the task's official order (no shuffling), and every item of the official split is scored
+  (items whose options repeat are kept; repeated options are merged and share one probability, so ties go to the first option,
+  as lm-eval does for language models).
 - Duplicate option texts are merged and receive the same probability.
 - A request longer than the backend's declared limit raises an error. Nothing is truncated and no answer is invented.
 
