@@ -35,7 +35,10 @@ The same rule applies to every task and every backend; nothing is tuned per benc
   (items whose options repeat are kept; repeated options are merged and share one probability, so ties go to the first option,
   as lm-eval does for language models).
 - Duplicate option texts are merged and receive the same probability.
-- A request longer than the backend's declared limit raises an error. Nothing is truncated and no answer is invented.
+- Nothing is truncated. With the `pointer` backend a request longer than the declared limit raises an error. With the
+  `systemone` backend a request the server refuses for a declared capacity limit (HTTP 400/413/422 naming the limit) gets
+  equal probabilities, so lm-eval takes the first option as for any tie, and the number of refused requests is logged
+  (`refused_by_server`); report it next to the score.
 
 ## Why the `*_decision` variants exist
 

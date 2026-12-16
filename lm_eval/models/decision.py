@@ -56,25 +56,46 @@ STATE_SENT = {"en": "Choose the most sensible completed sentence.", "ko": "가�
 HANGUL = re.compile(r"[가-힣]")
 
 
+REFUSAL_MARKERS = ("maximum context length", "context window", "too long", "options per choice", "exceeds", "strict")
+
+
 class _SystemOne:
-    def __init__(self, base_url, model="", timeout=600, extra=None, **_):
+    """POST /v1/systemone. A request the server refuses for a declared capacity limit (HTTP 400/413/422 whose body mentions a
+    capacity marker) is not answered: it gets equal probabilities (so, as for any tie in lm-eval, the first option is taken) and
+    is counted in `refused`; other HTTP errors raise."""
+
+    def __init__(self, base_url, model="", timeout=600, extra=None, concurrency=4, **_):
         self.url = base_url.rstrip("/") + "/v1/systemone"
-        self.model, self.timeout = model, float(timeout)
+        self.model, self.timeout, self.conc = model, float(timeout), int(concurrency)
         self.extra = json.loads(extra) if isinstance(extra, str) and extra else (extra or {})
         self.key = os.environ.get("DECISION_API_KEY", "")
+        self.refused = 0
+
+    def _one(self, item):
+        import urllib.error
+        state, instr, opts = item
+        q = {"type": "choice", "instructions": instr, "criteria": {str(i + 1): o for i, o in enumerate(opts)}}
+        body = {"model": self.model, "state": state, "questions": {"answer": q}, **self.extra}
+        req = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json",
+                                     **({"Authorization": "Bearer " + self.key} if self.key else {})})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                p = json.load(r)["answers"]["answer"]["probabilities"]
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode("utf-8", "replace").lower()
+            if e.code in (400, 413, 422) and any(m in msg for m in REFUSAL_MARKERS):
+                self.refused += 1
+                eval_logger.warning(f"request refused by the server ({e.code}): {msg[:200]}")
+                return [1.0 / len(opts)] * len(opts)
+            raise
+        return [float(p[str(i + 1)]) for i in range(len(opts))]
 
     def decide(self, items):
-        out = []
-        for state, instr, opts in items:
-            q = {"type": "choice", "instructions": instr, "criteria": {str(i + 1): o for i, o in enumerate(opts)}}
-            body = {"model": self.model, "state": state, "questions": {"answer": q}, **self.extra}
-            req = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json",
-                                         **({"Authorization": "Bearer " + self.key} if self.key else {})})
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                ans = json.load(r)["answers"]["answer"]
-            p = ans["probabilities"]
-            out.append([float(p[str(i + 1)]) for i in range(len(opts))])
-        return out
+        if self.conc <= 1:
+            return [self._one(it) for it in items]
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(self.conc) as ex:
+            return list(ex.map(self._one, items))
 
 
 class _Engine:
@@ -229,6 +250,8 @@ class DecisionLM(LM):
                 best = max(pm, key=pm.get)
                 for i, o in zip(idx, opts):
                     out[i] = (math.log(max(pm[o], 1e-30)), o == best)
+        if hasattr(self.be, "refused"):
+            self.stats["refused_by_server"] = self.be.refused
         eval_logger.info(f"decision adapter: {self.stats}")
         return out
 
