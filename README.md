@@ -4,6 +4,11 @@
 
 ---
 
+> **Decision-model fork.** This fork adds `--model decision` (models that return a probability per option, System One /
+> Decision Index style), `*_decision` task variants that give the options as text instead of letters, the `decision_ko` and
+> `decision_en` suites, and an `ece` calibration metric. Original tasks and models are unchanged. See
+> [docs/decision_models.md](docs/decision_models.md).
+
 ## Latest News 📣
 - [2025/12] **CLI refactored** with subcommands (`run`, `ls`, `validate`) and YAML config file support via `--config`. See the [CLI Reference](./docs/interface.md) and [Configuration Guide](./docs/config_files.md).
 - [2025/12] **Lighter install**: Base package no longer includes `transformers`/`torch`. Install model backends separately: `pip install lm_eval[hf]`, `lm_eval[vllm]`, etc.

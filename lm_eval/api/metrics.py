@@ -155,12 +155,29 @@ def ter(items):
 
 @register_aggregation("brier_score")
 def brier_score(items):  # This is a passthrough function
-    gold, predictions = list(zip(*items))
-    bs, num_class = np.array(predictions).shape
+    # per-item sum of squared errors, so tasks whose items have different numbers of options also work
+    # (identical to the fixed-size formula when every item has the same number of options)
+    return float(np.mean([np.sum((np.asarray(p, dtype=float) - np.eye(len(p))[g]) ** 2) for g, p in items]))
 
-    gold = list(gold)
-    gold_one_hot = np.eye(num_class)[gold]
-    return np.mean(np.sum((predictions - gold_one_hot) ** 2, axis=1))
+
+@register_aggregation("ece")
+def expected_calibration_error(items, n_bins: int = 15):
+    """Expected calibration error of the top choice: equal-width confidence bins over max probability,
+    weighted mean of |accuracy - mean confidence| (Guo et al., 2017)."""
+    conf = np.array([float(np.max(p)) for _, p in items])
+    corr = np.array([float(int(np.argmax(p)) == int(g)) for g, p in items])
+    bins = np.minimum((conf * n_bins).astype(int), n_bins - 1)
+    return float(sum(abs(corr[bins == b].mean() - conf[bins == b].mean()) * (bins == b).mean() for b in range(n_bins) if (bins == b).any()))
+
+
+@register_metric(
+    metric="ece",
+    higher_is_better=False,
+    output_type=["multiple_choice"],
+    aggregation="ece",
+)
+def ece_fn(items):  # This is a passthrough function
+    return items
 
 
 @register_metric(
